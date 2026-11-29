@@ -257,8 +257,7 @@ const char * trzResolve(const char * s, char * buf)
 {
   if (!IS_TRZ_STRING(s)) return s;
   char * d = buf;
-  while (*s) d = trzExpand(d, (uint8_t)*s++);
-  *d = '\0';
+  do d = trzExpand(d, (uint8_t)*s++); while (d[-1]);  // the terminator may end a token
   return buf;
 }
 #endif

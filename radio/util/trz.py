@@ -9,9 +9,10 @@ Used by radio/src/CMakeLists.txt when TRZ=YES (two-pass link):
            every string this configuration does not use, and the remaining
            STR_ objects contain the final bytes (after translate.py).
   trz.py   reads firmware_pass1.elf, selects the strings that are only ever
-           drawn through the LCD text primitives, BPE-compresses them with the
-           byte codes 0x80..0xFF that these strings do not use, stores them in
-           one blob with suffix sharing, and writes:
+           drawn through the LCD text primitives, BPE-compresses them together
+           with their terminators (pairs like "e\0" become tokens), using as
+           tokens the byte codes 0x80..0xFF that these strings do not use, stores them in one blob with suffix sharing, and
+           writes:
              trz_data.c     TRZ_BLOB, TRZ_DICT and link-time aliases
                             "STR_X = TRZ_BLOB + offset" (no object is recompiled)
              trz_rename.h   renames the original STR_X definitions in
@@ -34,7 +35,7 @@ Rules that keep it safe:
     never share a start address with another such string;
   * decoded length <= TRZ_MAXLEN (stack buffer in the decoder, from translations.h).
 
-usage: trz.py --elf firmware_pass1.elf --src radio/src --out <dir> [--mincnt 3]
+usage: trz.py --elf firmware_pass1.elf --src radio/src --out <dir> [--mincnt 2]
 """
 
 import argparse
@@ -431,12 +432,48 @@ def scan_marks(src):
 
 
 # ----------------------------------------------------------------------------- main
+# ----------------------------------------------------------------------------- main
+# ----------------------------------------------------------------------------- case
+def is_upper(c): return 65 <= c <= 90
+def is_lower(c): return 97 <= c <= 122
+
+
+def case_encode(s, up, nocap):
+    """the stored form of s (see trzResolve() in lcd.cpp): all-caps text -> TRZ_UP
+    + lower case; first letter upper case -> lower case; first letter lower case
+    -> TRZ_NOCAP + s. Only ASCII letters change, so other glyphs are kept."""
+    lower = lambda b: bytes(c + 32 if is_upper(c) else c for c in b)
+    if not any(map(is_lower, s)) and sum(map(is_upper, s)) >= 3:
+        return bytes([up]) + lower(s)
+    if is_upper(s[0]):
+        return lower(s[:1]) + s[1:]
+    if is_lower(s[0]):
+        return bytes([nocap]) + s
+    return s
+
+
+def case_decode(t, up, nocap):
+    """reference of the case step of trzResolve()"""
+    t = bytearray(t)
+    m = (t[0] - up) & 0xFF
+    if m < 2:
+        del t[0]
+    if m != 1:
+        for i in range(len(t)):
+            if is_lower(t[i]):
+                t[i] -= 32
+            if m:
+                break
+    return bytes(t)
+
+
+# ----------------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--elf', required=True)
     ap.add_argument('--src', required=True, help='radio/src directory')
     ap.add_argument('--out', required=True)
-    ap.add_argument('--mincnt', type=int, default=3, help='minimum pair count for a BPE token')
+    ap.add_argument('--mincnt', type=int, default=2, help='minimum pair count for a BPE token')
     ap.add_argument('--ignore-marks', action='store_true', help='do not fail on wrong marks (debugging)')
     args = ap.parse_args()
 
@@ -481,43 +518,33 @@ def main():
             elig[name] = raw[:-1]
     popup = {n for n in elig if n in compared}
 
-    # BPE with the byte codes 0x80..0xFF not used by any eligible string
-    used = set(b''.join(elig.values()))
+    # BPE runs on the terminated strings, so pairs like "e\0" become tokens too;
+    # tokens are the codes 0x80..0xFF that no string uses as a character.
+    stored = {n: s + b'\0' for n, s in elig.items()}
+    used = set(b''.join(stored.values()))
     free_codes = [c for c in range(0x80, 0x100) if c not in used]
-    uniq = sorted(set(elig.values()))
-    corpus = [bytearray(s) for s in uniq]
+    uniq = sorted(set(stored.values()))
+    corpus = list(uniq)
     dic = {}
     for code in free_codes:
         cnt = collections.Counter()
         for s in corpus:
-            for i in range(len(s) - 1):
-                cnt[(s[i], s[i + 1])] += 1
+            cnt.update(zip(s, s[1:]))
         if not cnt:
             break
         (a, b), n = cnt.most_common(1)[0]
         if n < args.mincnt:
             break
         dic[code] = (a, b)
-        for s in corpus:
-            i = 0
-            while i < len(s) - 1:
-                if s[i] == a and s[i + 1] == b:
-                    s[i:i + 2] = bytes([code])
-                i += 1
-    enc = dict(zip(uniq, map(bytes, corpus)))
+        pat, rep = bytes([a, b]), bytes([code])
+        corpus = [s.replace(pat, rep) for s in corpus]   # left to right, non-overlapping
+    enc = dict(zip(uniq, corpus))
 
-    def dec(b):
-        out = bytearray()
-        for c in b:
-            out += dec(bytes(dic[c])) if c in dic else bytes([c])
-        return bytes(out)
-    for u in uniq:
-        assert dec(enc[u]) == u, u
-
-    # blob with suffix sharing; pointer-compared strings keep a unique start
+    # blob with suffix sharing (the encodings end with the terminator);
+    # pointer-compared strings keep a unique start
     blob, offsets, popup_starts = bytearray(), {}, set()
-    for name, raw in sorted(elig.items(), key=lambda kv: (-len(enc[kv[1]]), kv[0])):
-        e = enc[raw] + b'\0'
+    for name, st in sorted(stored.items(), key=lambda kv: (-len(enc[kv[1]]), kv[0])):
+        e = enc[st]
         i = blob.find(e)
         while i >= 0 and name in popup and i in popup_starts:
             i = blob.find(e, i + 1)
@@ -527,9 +554,20 @@ def main():
         offsets[name] = i
         if name in popup:
             popup_starts.add(i)
-    for name, raw in elig.items():  # final self-check on the real layout
-        o = offsets[name]
-        assert dec(blob[o:blob.index(b'\0', o)]) == raw, name
+
+    def expand(c, out):
+        if c in dic:
+            expand(dic[c][0], out)
+            expand(dic[c][1], out)
+        else:
+            out.append(c)
+    for name, raw in elig.items():  # final self-check on the real layout (like trzResolve)
+        o, out = offsets[name], bytearray()
+        while not out or out[-1]:
+            expand(blob[o], out)
+            o += 1
+        assert 0 not in out[:-1] and len(out) - 1 <= maxlen, name
+        assert bytes(out[:-1]) == raw, name
 
     dict_bytes = bytearray()
     for c in range(0x80, 0x100):
@@ -550,12 +588,14 @@ def main():
     lines = ['/* generated by radio/util/trz.py - do not edit */', '',
              '#define TRZ_BLOB_SIZE %d' % max(len(blob), 1), '',
              'const char TRZ_BLOB[TRZ_BLOB_SIZE] =']
-    body = bytes(blob[:-1]) if blob else b''
+    # the literal fills the array exactly (C: no implicit terminator is stored);
+    # the last byte may be a token that ends with the terminator, not a 0 byte
+    body = bytes(blob)
     for i in range(0, max(len(body), 1), 48):
         lines.append('  ' + c_string(body[i:i + 48]))
     lines[-1] += ';'
     lines += ['', 'const unsigned char TRZ_DICT[256] = {']
-    for i in range(0, 256, 16):
+    for i in range(0, len(dict_bytes), 16):
         lines.append('  ' + ','.join(str(x) for x in dict_bytes[i:i + 16]) + ',')
     lines += ['};', '', '/* link-time aliases: references to STR_X resolve into the blob */', '__asm__(',
               '  "\\t.global TRZ_BLOB_END\\n\\t.set TRZ_BLOB_END, TRZ_BLOB+%d\\n"' % len(blob)]
@@ -572,8 +612,9 @@ def main():
     raw_size = sum(len(v) + 1 for v in elig.values())
     rep = ['TRZ report for %s' % args.elf,
            'strings in pass-1 image: %d, compressed: %d, excluded: %d' % (len(live), len(elig), len(excluded)),
-           'raw %d B -> blob %d B + dict 256 B (%d tokens, mincnt %d), saving before decoder %d B'
-           % (raw_size, len(blob), len(dic), args.mincnt, raw_size - len(blob) - 256),
+           'raw %d B -> blob %d B + dict %d B (%d tokens, mincnt %d), saving before decoder %d B'
+           % (raw_size, len(blob), len(dict_bytes), len(dic), args.mincnt,
+              raw_size - len(blob) - len(dict_bytes)),
            'pointer-compared (unique start): %s' % ' '.join(sorted(popup)), '', '[compressed]']
     rep += ['  %-32s @%-5d %r' % (n, offsets[n], elig[n]) for n in sorted(elig)]
     rep += ['', '[excluded]'] + ['  %-32s %s' % (n, r) for n, r in sorted(excluded.items())]
@@ -581,7 +622,7 @@ def main():
     rep += ['', '[checked definitions]'] + ['  ' + c for c in marks.checked]
     rep += ['', '[mark warnings]'] + ['  ' + w for w in marks.warnings]
     write_if_changed(os.path.join(args.out, 'trz_report.txt'), '\n'.join(rep) + '\n')
-    print('TRZ: %d strings, %d B -> %d B blob + 256 B dict' % (len(elig), raw_size, len(blob)))
+    print('TRZ: %d strings, %d B -> %d B blob + %d B dict' % (len(elig), raw_size, len(blob), len(dict_bytes)))
 
 
 if __name__ == '__main__':
