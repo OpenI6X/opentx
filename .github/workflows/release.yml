@@ -23,10 +23,10 @@ jobs:
     if: github.ref_name != 'master' && !endsWith(github.ref_name, '-maintenance')
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up arm-none-eabi-gcc
-        uses: carlosperate/arm-none-eabi-gcc-action@v1
+        uses: carlosperate/arm-none-eabi-gcc-action@v1.15.0
         with:
           release: "16.2.Rel1"
 
@@ -66,10 +66,10 @@ jobs:
             suffix: heli-dfplayer
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up arm-none-eabi-gcc
-        uses: carlosperate/arm-none-eabi-gcc-action@v1
+        uses: carlosperate/arm-none-eabi-gcc-action@v1.15.0
         with:
           release: "16.2.Rel1"
 
