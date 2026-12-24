@@ -85,7 +85,7 @@ jobs:
       - name: Set up arm-none-eabi-gcc
         uses: carlosperate/arm-none-eabi-gcc-action@v1
         with:
-          release: "15.3.Rel2"
+          release: "16.2.Rel1"
 
       - name: Install build dependencies
         run: |
