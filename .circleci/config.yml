@@ -3,7 +3,7 @@ version: 2.1
 executors:
   opentx-i6x:
     docker:
-      - image: ajjjjjjjj/opentx-docker-i6x:1.5.0
+      - image: ajjjjjjjj/opentx-docker-i6x:1.7.0
 
 jobs:
   build:
