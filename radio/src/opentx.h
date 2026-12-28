@@ -298,7 +298,7 @@ static inline tmr10ms_t get_tmr10ms()
 #include "pulses/pulses.h"
 #include "pulses/modules.h"
 
-#define MASK_CFN_TYPE  uint64_t  // current max = 64 function switches
+#define MASK_CFN_TYPE  uint32_t  // PCBI6X current max <= 32 function switches
 #define MASK_FUNC_TYPE uint32_t  // current max = 32 functions
 
 struct CustomFunctionsContext {
