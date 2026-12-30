@@ -58,12 +58,22 @@ LogicalSwitchesFlightModeContext lswFm[MAX_FLIGHT_MODES];
 
 
 #if defined(PCBTARANIS) || defined(PCBHORUS) || defined(PCBI6X)
+#if defined(PCBI6X)
+typedef uint32_t switches_pos_t;
+#else
+typedef uint64_t switches_pos_t;
+#endif
 tmr10ms_t switchesMidposStart[NUM_SWITCHES];
-uint64_t  switchesPos = 0;
+switches_pos_t switchesPos = 0;
 tmr10ms_t potsLastposStart[NUM_XPOTS];
 uint8_t   potsPos[NUM_XPOTS];
 
-#define SWITCH_POSITION(sw)  (switchesPos & ((MASK_CFN_TYPE)1<<(sw)))
+#if defined(PCBI6X)
+static_assert(SW_SF2 < 32, "PCBI6X switch positions must fit in 32 bits");
+static_assert(SWSRC_LAST_SWITCH - SWSRC_FIRST_SWITCH < 32, "PCBI6X switch sources must fit in 32 bits");
+#endif
+
+#define SWITCH_POSITION(sw)  (switchesPos & ((switches_pos_t)1<<(sw)))
 #define POT_POSITION(sw)     ((potsPos[(sw)/XPOTS_MULTIPOS_COUNT] & 0x0f) == ((sw) % XPOTS_MULTIPOS_COUNT))
 
 div_t switchInfo(int switchPosition)
@@ -71,10 +81,10 @@ div_t switchInfo(int switchPosition)
   return div(switchPosition-SWSRC_FIRST_SWITCH, 3);
 }
 
-uint64_t check2PosSwitchPosition(uint8_t sw)
+switches_pos_t check2PosSwitchPosition(uint8_t sw)
 {
   uint32_t index = (switchState(sw) ? sw : sw + 2);
-  uint64_t result = ((uint64_t)1 << index);
+  switches_pos_t result = ((switches_pos_t)1 << index);
 
   if (!(switchesPos & result)) {
     PLAY_SWITCH_MOVED(index);
@@ -83,29 +93,29 @@ uint64_t check2PosSwitchPosition(uint8_t sw)
   return result;
 }
 
-uint64_t check3PosSwitchPosition(uint8_t idx, uint8_t sw, bool startup)
+switches_pos_t check3PosSwitchPosition(uint8_t idx, uint8_t sw, bool startup)
 {
-  uint64_t result;
+  switches_pos_t result;
   uint32_t index;
 
   if (switchState(sw)) {
     index = sw;
-    result = ((MASK_CFN_TYPE)1 << index);
+    result = ((switches_pos_t)1 << index);
     switchesMidposStart[idx] = 0;
   }
   else if (switchState(sw+2)) {
     index = sw + 2;
-    result = ((MASK_CFN_TYPE)1 << index);
+    result = ((switches_pos_t)1 << index);
     switchesMidposStart[idx] = 0;
   }
   else {
     index = sw + 1;
     if (startup || SWITCH_POSITION(index) || g_eeGeneral.switchesDelay==SWITCHES_DELAY_NONE || (switchesMidposStart[idx] && (tmr10ms_t)(get_tmr10ms() - switchesMidposStart[idx]) > SWITCHES_DELAY())) {
-      result = ((MASK_CFN_TYPE)1 << index);
+      result = ((switches_pos_t)1 << index);
       switchesMidposStart[idx] = 0;
     }
     else {
-      result = (switchesPos & ((MASK_CFN_TYPE)0x7 << sw));
+      result = (switchesPos & ((switches_pos_t)0x7 << sw));
       if (!switchesMidposStart[idx]) {
         switchesMidposStart[idx] = get_tmr10ms();
       }
@@ -124,7 +134,7 @@ uint64_t check3PosSwitchPosition(uint8_t idx, uint8_t sw, bool startup)
 
 void getSwitchesPosition(bool startup)
 {
-  uint64_t newPos = 0;
+  switches_pos_t newPos = 0;
 
   CHECK_3POS(0, SW_SA);
   CHECK_3POS(1, SW_SB);
